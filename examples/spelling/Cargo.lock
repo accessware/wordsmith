@@ -1010,6 +1010,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spelling-example"
+version = "0.0.0"
+dependencies = [
+ "windows",
+ "wordsmith",
+ "wxdragon",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1182,17 +1191,6 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
-name = "uia-spelling"
-version = "0.0.0"
-dependencies = [
- "accesskit",
- "accesskit_windows",
- "unicode-segmentation",
- "windows",
- "wxdragon",
-]
 
 [[package]]
 name = "unicode-ident"
@@ -1457,6 +1455,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3949bd5b99cafdf1c7ca86b43ca564028dfe27d66958f2470940f73d86d75b37"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "wordsmith"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "accesskit_windows",
+ "unicode-segmentation",
+ "windows",
+ "wxdragon",
 ]
 
 [[package]]

@@ -1,7 +1,8 @@
-//! Starts the prototype and checks it from outside, as a screen reader would see it.
+//! Starts the example and checks it from outside, as a screen reader would see it.
 
 use std::{
 	cell::RefCell,
+	collections::HashMap,
 	env,
 	process::{Child, Command, ExitCode},
 	thread::sleep,
@@ -10,22 +11,26 @@ use std::{
 
 use windows::{
 	Win32::{
-		Foundation::{CloseHandle, GENERIC_ALL, HWND, LPARAM, WPARAM},
+		Foundation::{CloseHandle, GENERIC_ALL, HWND, LPARAM, RECT, WPARAM},
+		Graphics::Gdi::{GetDC, GetPixel, ReleaseDC},
 		System::{
 			Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
-			Ole::{SafeArrayAccessData, SafeArrayGetUBound, SafeArrayUnaccessData},
 			Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE},
+			Ole::{SafeArrayAccessData, SafeArrayGetUBound, SafeArrayUnaccessData},
 			StationsAndDesktops::{CloseDesktop, CreateDesktopW},
 			Threading::{
-				CreateProcessW, GetExitCodeProcess, INFINITE, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-				STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
+				AttachThreadInput, CreateProcessW, GetCurrentThreadId, GetExitCodeProcess, INFINITE,
+				PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject,
 			},
 			Variant::{VARIANT, VT_ARRAY, VT_I4},
 		},
 		UI::{
 			Accessibility::*,
-			Controls::{EM_GETSEL, EM_POSFROMCHAR},
-			Input::KeyboardAndMouse::{VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_TAB, VK_UP},
+			Controls::{EM_GETSEL, EM_POSFROMCHAR, EM_SETSEL},
+			Input::KeyboardAndMouse::{
+				SetKeyboardState, VK_BACK, VK_DOWN, VK_END, VK_F10, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
+				VK_TAB, VK_UP,
+			},
 			WindowsAndMessaging::*,
 		},
 	},
@@ -133,11 +138,11 @@ thread_local!(static CARET_EVENTS: RefCell<Vec<u32>> = const { RefCell::new(Vec:
 
 unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32) {
 	// The two that NVDA takes to mean that the caret has moved. It drops the first for windows that
-	// have nothing to do with the foreground one, which here means the prototype's.
+	// have nothing to do with the foreground one, which here means the example's.
 	let in_app = || {
 		let mut title = [0u16; 64];
 		let n = unsafe { GetWindowTextW(GetAncestor(hwnd, GA_ROOTOWNER), &mut title) } as usize;
-		String::from_utf16_lossy(&title[..n]) == "UIA spelling prototype"
+		String::from_utf16_lossy(&title[..n]) == "Spelling example"
 	};
 	if object == OBJID_CARET.0 && (event == EVENT_OBJECT_SHOW || (event == EVENT_OBJECT_LOCATIONCHANGE && in_app())) {
 		CARET_EVENTS.with(|e| e.borrow_mut().push(event));
@@ -197,15 +202,15 @@ fn run() -> Result<bool> {
 	};
 	unsafe {
 		CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
-		let exe = env::current_exe().unwrap().with_file_name("uia-spelling.exe");
-		let app = App(Command::new(exe).arg("--probe").spawn().expect("build the prototype first"));
+		let exe = env::current_exe().unwrap().with_file_name("spelling-example.exe");
+		let app = App(Command::new(exe).arg("--probe").spawn().expect("build the example first"));
 		let edit = wait_for(|| {
-			let window = FindWindowW(None, w!("UIA spelling prototype")).ok()?;
+			let window = FindWindowW(None, w!("Spelling example")).ok()?;
 			let mut process = 0;
 			GetWindowThreadProcessId(window, Some(&mut process));
 			(process == app.0.id() && IsWindowVisible(window).as_bool()).then(|| find_edit(window)).flatten()
 		})
-		.expect("the prototype window never appeared");
+		.expect("the example window never appeared");
 		let thread = GetWindowThreadProcessId(edit, None);
 		// Posted, so they go through wxWidgets' message loop like real keys.
 		let key = |vk: u16| {
@@ -224,7 +229,11 @@ fn run() -> Result<bool> {
 		check("native provider", UiaHasServerSideProvider(edit).as_bool(), String::new());
 		let element = uia.ElementFromHandle(edit)?;
 		let (name, class, kind) = (element.CurrentName()?, element.CurrentClassName()?, element.CurrentControlType()?);
-		check("element", kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId, format!("{name:?}, class {class:?}, type {}", kind.0));
+		check(
+			"element",
+			kind == UIA_EditControlTypeId || kind == UIA_DocumentControlTypeId,
+			format!("{name:?}, class {class:?}, type {}", kind.0),
+		);
 		let pattern: IUIAutomationTextPattern = element.GetCurrentPatternAs(UIA_TextPatternId)?;
 
 		let found = misspelled(&uia, &pattern)?;
@@ -258,6 +267,14 @@ fn run() -> Result<bool> {
 			let detail = format!("{stale} of 60 out of date, {silent} without an event, last events {events:x?}");
 			check(&format!("reads on caret events, {what}"), stale == 0 && silent == 0, detail);
 		}
+		// Changes the text, so it's put back after.
+		SendMessageW(edit, EM_SETSEL, Some(WPARAM(20)), Some(LPARAM(20)));
+		let mut original = [0u16; 128];
+		SendMessageW(edit, WM_GETTEXT, Some(WPARAM(128)), Some(LPARAM(original.as_mut_ptr() as isize)));
+		let (stale, silent, events) = stale_reads(&pattern, edit, VK_BACK.0, 15)?;
+		let detail = format!("{stale} of 15 out of date, {silent} without an event, last events {events:x?}");
+		check("reads on caret events, Backspace", stale == 0 && silent == 0, detail);
+		SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(original.as_ptr() as isize)));
 		let _ = UnhookWinEvent(hook);
 
 		let mut wrong = Vec::new();
@@ -290,15 +307,78 @@ fn run() -> Result<bool> {
 		let found = misspelled(&uia, &pattern)?;
 		check("finished word marked", found.iter().any(|f| f == "tpying"), format!("{found:?}"));
 
+		type_text("the the @jsmiht www.exampel.com ");
+		let marked: Vec<_> =
+			units(&uia, &pattern, TextUnit_Format)?.into_iter().filter(|(_, a)| a != "unsupported").collect();
+		let repeated = marked.contains(&("the".into(), AnnotationType_GrammarError.0.to_string()));
+		let skipped = !marked.iter().any(|(t, _)| t.contains("smiht") || t.contains("exampel"));
+		check("repeated words, links and mentions", repeated && skipped, format!("{marked:?}"));
+
+		// Shift+F10 on the first mistake. The key state stays shared from here on.
+		SendMessageW(edit, EM_SETSEL, Some(WPARAM(7)), Some(LPARAM(7)));
+		AttachThreadInput(GetCurrentThreadId(), thread, true).ok()?;
+		let mut keys = [0u8; 256];
+		keys[usize::from(VK_SHIFT.0)] = 0x80;
+		SetKeyboardState(&keys)?;
+		PostMessageW(Some(edit), WM_SYSKEYDOWN, WPARAM(VK_F10.0.into()), LPARAM(1))?;
+		let menu = wait_for(|| FindWindowW(w!("#32768"), None).ok().filter(|m| IsWindowVisible(*m).as_bool()));
+		SetKeyboardState(&[0; 256])?;
+		let mut items = Vec::new();
+		if let Some(menu) = menu {
+			let menu = HMENU(SendMessageW(menu, MN_GETHMENU, None, None).0 as *mut _);
+			for i in 0..GetMenuItemCount(Some(menu)) {
+				let mut label = [0u16; 128];
+				let n = GetMenuStringW(menu, i as u32, Some(&mut label), MF_BYPOSITION) as usize;
+				items.push(String::from_utf16_lossy(&label[..n]));
+			}
+		}
+		let expected = ["sentence", "Add \"sentense\" to dict&ionary", "&Undo", "Cu&t", "&Copy", "&Paste"];
+		let complete = expected.iter().all(|e| items.iter().any(|i| i == e));
+		check("Shift+F10 menu", complete && items[0] == "sentence", format!("{items:?}"));
+		if menu.is_some() {
+			key(VK_DOWN.0);
+			key(VK_RETURN.0);
+			sleep(Duration::from_millis(200));
+		}
+		let line = units(&uia, &pattern, TextUnit_Line)?.remove(0).0;
+		check("suggestion used", line == "This sentence has two mistaks.\r\n", format!("{line:?}"));
+		SendMessageW(edit, WM_UNDO, None, None);
+		let line = units(&uia, &pattern, TextUnit_Line)?.remove(0).0;
+		check("suggestion undone", line == "This sentense has two mistaks.\r\n", format!("{line:?}"));
+
+		// The undo was sent from here, when Windows won't let the box ask the spell checker.
+		sleep(Duration::from_millis(300));
+		let found = misspelled(&uia, &pattern)?;
+		let marked = found.iter().any(|f| f == "sentense");
+		check("checked after a change by another program", marked, format!("{found:?}"));
+
+		let mut area = RECT::default();
+		GetClientRect(edit, &mut area)?;
+		let dc = GetDC(Some(edit));
+		let mut colors = HashMap::<u32, usize>::new();
+		for y in 0..area.bottom {
+			for x in 0..area.right {
+				*colors.entry(GetPixel(dc, x, y).0).or_default() += 1;
+			}
+		}
+		ReleaseDC(Some(edit), dc);
+		let red = colors.get(&0x0035_39E5).copied().unwrap_or_default();
+		let mut colors: Vec<_> = colors.into_iter().map(|(color, count)| (count, format!("{color:06x}"))).collect();
+		colors.sort_by(|a, b| b.cmp(a));
+		colors.truncate(6);
+		check("underlines drawn", red > 20, format!("{red} red pixels, commonest {colors:?}"));
+
 		let whole = pattern.DocumentRange()?.GetText(-1)?.to_string();
 		let mut native = vec![0u16; whole.len() * 2 + 16];
-		let got = SendMessageW(edit, WM_GETTEXT, Some(WPARAM(native.len())), Some(LPARAM(native.as_mut_ptr() as isize)));
+		let got =
+			SendMessageW(edit, WM_GETTEXT, Some(WPARAM(native.len())), Some(LPARAM(native.as_mut_ptr() as isize)));
 		let native = String::from_utf16_lossy(&native[..got.0 as usize]);
 		check("text matches the control", whole == native, format!("{} units", native.encode_utf16().count()));
 
 		let mut visited = Vec::new();
 		for _ in 0..3 {
 			let from = focused(thread);
+			SetKeyboardState(&[0; 256])?;
 			PostMessageW(Some(from), WM_KEYDOWN, WPARAM(VK_TAB.0.into()), LPARAM(1)).unwrap();
 			sleep(Duration::from_millis(150));
 			let mut class = [0u16; 64];
@@ -316,10 +396,10 @@ fn run() -> Result<bool> {
 /// into the test, nor the test into their work.
 fn run_isolated() -> Result<u32> {
 	unsafe {
-		let desktop = CreateDesktopW(w!("uia-spelling-probe"), None, None, Default::default(), GENERIC_ALL.0, None)?;
+		let desktop = CreateDesktopW(w!("spelling-probe"), None, None, Default::default(), GENERIC_ALL.0, None)?;
 		let exe = HSTRING::from(env::current_exe().unwrap().as_path());
 		let mut command: Vec<u16> = "probe --inner\0".encode_utf16().collect();
-		let mut name: Vec<u16> = "uia-spelling-probe\0".encode_utf16().collect();
+		let mut name: Vec<u16> = "spelling-probe\0".encode_utf16().collect();
 		let startup = STARTUPINFOW {
 			cb: size_of::<STARTUPINFOW>() as u32,
 			lpDesktop: PWSTR(name.as_mut_ptr()),
@@ -330,7 +410,18 @@ fn run_isolated() -> Result<u32> {
 		};
 		let mut process = PROCESS_INFORMATION::default();
 		let flags = PROCESS_CREATION_FLAGS::default();
-		CreateProcessW(&exe, Some(PWSTR(command.as_mut_ptr())), None, None, true, flags, None, None, &startup, &mut process)?;
+		CreateProcessW(
+			&exe,
+			Some(PWSTR(command.as_mut_ptr())),
+			None,
+			None,
+			true,
+			flags,
+			None,
+			None,
+			&startup,
+			&mut process,
+		)?;
 		WaitForSingleObject(process.hProcess, INFINITE);
 		let mut code = 1;
 		GetExitCodeProcess(process.hProcess, &mut code)?;

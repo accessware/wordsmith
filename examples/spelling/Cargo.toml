@@ -1,18 +1,15 @@
 [package]
-name = "uia-spelling"
+name = "spelling-example"
 version = "0.0.0"
-description = "Throwaway prototype: a native edit control that reports spelling errors through UI Automation"
+description = "Shows wordsmith's spelling text box, with a probe that checks it as a screen reader would"
 edition = "2024"
 publish = false
-default-run = "uia-spelling"
+default-run = "spelling-example"
 
-# Its own workspace, so AccessKit from git stays out of wordsmith's lockfile.
+# Its own workspace, since the build script and the probe's dependencies are of no use to wordsmith.
 [workspace]
 
-# The spelling support (AccessKit/accesskit#911) is merged but not released yet.
 [dependencies]
-accesskit = { git = "https://github.com/AccessKit/accesskit", rev = "e3d1bcfb7e71853f182666d8bd9d8c4cdc0bad63" }
-accesskit_windows = { git = "https://github.com/AccessKit/accesskit", rev = "e3d1bcfb7e71853f182666d8bd9d8c4cdc0bad63" }
-unicode-segmentation = "1"
+wordsmith = { path = "../..", features = ["spelling"] }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Com", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 wxdragon = { version = "0.9.25", default-features = false }

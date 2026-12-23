@@ -14,6 +14,16 @@ Each trigger sets which characters a query can hold, whether the trigger can rep
 
 See the `completion` module docs for an example.
 
+## Spelling
+
+On Windows, with the `spelling` feature: a multi-line text box that marks misspelled words where screen readers find them, as browsers do.
+
+- NVDA says "spelling error" as you read over one, with no key to press first. A word isn't marked while you're still typing it.
+- Shift+F10, the Applications key or a right-click on a mistake offers suggestions, adding it to the dictionary or ignoring it, above the usual Undo, Cut, Copy and Paste.
+- Mistakes are underlined for sighted users. Links, email addresses, mentions and hashtags are left alone.
+
+It uses Windows' own spell checker and dictionary. To try it: `cargo run --manifest-path examples/spelling/Cargo.toml --target-dir target`.
+
 ## License
 
 MIT
