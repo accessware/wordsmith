@@ -21,6 +21,7 @@ pub fn to_native(text: &str, index: usize) -> i64 {
 	text.chars().take(index).map(native_width).sum()
 }
 
+#[cfg(any(test, feature = "completion"))]
 pub fn native_len(text: &str) -> i64 {
 	text.chars().map(native_width).sum()
 }

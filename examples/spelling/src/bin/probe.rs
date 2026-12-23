@@ -28,8 +28,8 @@ use windows::{
 			Accessibility::*,
 			Controls::{EM_GETSEL, EM_POSFROMCHAR, EM_SETSEL},
 			Input::KeyboardAndMouse::{
-				SetKeyboardState, VK_BACK, VK_DOWN, VK_END, VK_F10, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
-				VK_TAB, VK_UP,
+				SetKeyboardState, VK_BACK, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
+				VK_SHIFT, VK_TAB, VK_UP,
 			},
 			WindowsAndMessaging::*,
 		},
@@ -375,6 +375,34 @@ fn run() -> Result<bool> {
 		let native = String::from_utf16_lossy(&native[..got.0 as usize]);
 		check("text matches the control", whole == native, format!("{} units", native.encode_utf16().count()));
 
+		// Completion: a click on the second suggestion, then Escape on another list. Down and Enter
+		// can't be tried here: wxWidgets only sees those as real keys, which other desktops don't get.
+		let list = FindWindowExW(Some(GetParent(GetParent(edit)?)?), None, w!("ListBox"), None)?;
+		let shown = || IsWindowVisible(list).as_bool();
+		SetKeyboardState(&[0; 256])?;
+		SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+		type_text("a\rhi 😀 @ja");
+		let opened = shown();
+		let height = SendMessageW(list, LB_GETITEMHEIGHT, None, None).0;
+		let second = LPARAM(((height * 3 / 2) << 16) | 5);
+		PostMessageW(Some(list), WM_LBUTTONDOWN, WPARAM(1), second)?;
+		PostMessageW(Some(list), WM_LBUTTONUP, WPARAM(0), second)?;
+		sleep(Duration::from_millis(200));
+		let text = || Ok::<_, windows::core::Error>(pattern.DocumentRange()?.GetText(-1)?.to_string());
+		let (now, closed) = (text()?, !shown());
+		let right = now == "a\r\nhi 😀 @jamal@example.social ";
+		check("mention completed", opened && closed && right, format!("opened {opened}, closed {closed}, {now:?}"));
+		type_text("#ru");
+		let opened = shown();
+		key(VK_ESCAPE.0);
+		let (now, closed) = (text()?, !shown());
+		let kept = now.ends_with(" #ru") && IsWindow(Some(edit)).as_bool();
+		check(
+			"Escape closes the list only",
+			opened && closed && kept,
+			format!("opened {opened}, closed {closed}, {now:?}"),
+		);
+
 		let mut visited = Vec::new();
 		for _ in 0..3 {
 			let from = focused(thread);
@@ -387,7 +415,7 @@ fn run() -> Result<bool> {
 		}
 		check("Tab cycle", visited == ["Button", "Edit", "WordsmithEdit"], format!("{visited:?}"));
 		let now = SendMessageW(edit, WM_GETTEXTLENGTH, None, None).0 as usize;
-		check("Tab typed nothing", now == native.encode_utf16().count(), format!("{now}"));
+		check("Tab typed nothing", now == text()?.encode_utf16().count(), format!("{now}"));
 	}
 	Ok(ok)
 }

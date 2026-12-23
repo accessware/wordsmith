@@ -8,6 +8,8 @@
 //! Automation, which is what carries the mistakes, for the ordinary edit control. So the native
 //! control is used under another name, with editing left to it.
 //!
+//! Suggestions from the `completion` module work in it too.
+//!
 //! ```no_run
 //! # use wxdragon::prelude::*;
 //! # use wordsmith::spelling::TextBox;
@@ -33,7 +35,13 @@ mod control;
 mod menu;
 mod text;
 
+use std::ops::Range;
+
 use wxdragon::prelude::*;
+
+#[cfg(feature = "completion")]
+use crate::completion::Field;
+use crate::text_pos;
 
 /// How spelling is checked, in every [`TextBox`] of the thread. See [`configure`].
 #[derive(Clone, Debug)]
@@ -110,7 +118,21 @@ impl TextBox {
 
 	/// Replaces all the text, and puts the caret at its start.
 	pub fn set_value(&self, value: &str) {
-		self.control.set_text(&value.replace("\r\n", "\n").replace('\n', "\r\n"));
+		self.control.set_text(&to_native_lines(value));
+	}
+
+	/// Where the caret is, as a char index into [`Self::value`].
+	#[must_use]
+	pub fn caret(&self) -> usize {
+		text_pos::to_char(&self.value(), self.control.caret() as i64)
+	}
+
+	/// Replaces a range of char indices into [`Self::value`], leaving the caret after what's put
+	/// there. It can be undone.
+	pub fn replace(&self, range: Range<usize>, with: &str) {
+		let text = self.value();
+		let at = |index| text_pos::to_native(&text, index) as usize;
+		self.control.replace(at(range.start), at(range.end), &to_native_lines(with));
 	}
 
 	/// Moves the keyboard focus here.
@@ -127,6 +149,34 @@ impl TextBox {
 	/// Calls `changed` whenever the text changes, whoever changed it. Replaces any earlier one.
 	pub fn on_text_changed(&self, changed: impl Fn() + 'static) {
 		self.control.on_text_changed(changed);
+	}
+}
+
+/// Ends lines the way the native control wants.
+fn to_native_lines(text: &str) -> String {
+	text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+#[cfg(feature = "completion")]
+impl Field for TextBox {
+	fn text(&self) -> String {
+		self.value()
+	}
+
+	fn caret(&self) -> usize {
+		Self::caret(self)
+	}
+
+	fn replace(&self, range: Range<usize>, with: &str) {
+		Self::replace(self, range, with);
+	}
+
+	fn has_focus(&self) -> bool {
+		Self::has_focus(self)
+	}
+
+	fn set_focus(&self) {
+		Self::set_focus(self);
 	}
 }
 

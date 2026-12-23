@@ -38,6 +38,7 @@
 use std::{
 	cell::{RefCell, RefMut},
 	collections::{HashMap, HashSet},
+	ops::Range,
 	rc::Rc,
 	sync::{
 		Arc,
@@ -294,11 +295,56 @@ fn find_query(triggers: &[Trigger], text: &str, caret: usize) -> Option<(usize, 
 	None
 }
 
+/// A text box that suggestions can be offered in. Positions are char indices into [`Self::text`].
+///
+/// [`TextCtrl`] is one, and so is `spelling::TextBox` with the `spelling` feature.
+pub trait Field {
+	/// The whole text, with "\n" between lines.
+	fn text(&self) -> String;
+
+	/// Where the caret is.
+	fn caret(&self) -> usize;
+
+	/// Replaces `range` with `with`, leaving the caret after it.
+	fn replace(&self, range: Range<usize>, with: &str);
+
+	/// Whether the keyboard focus is here.
+	fn has_focus(&self) -> bool;
+
+	/// Moves the keyboard focus here.
+	fn set_focus(&self);
+}
+
+impl Field for TextCtrl {
+	fn text(&self) -> String {
+		self.get_value()
+	}
+
+	fn caret(&self) -> usize {
+		text_pos::to_char(&self.get_value(), self.get_insertion_point())
+	}
+
+	fn replace(&self, range: Range<usize>, with: &str) {
+		let text = self.get_value();
+		let from = text_pos::to_native(&text, range.start);
+		Self::replace(self, from, text_pos::to_native(&text, range.end), with);
+		self.set_insertion_point(from + text_pos::native_len(with));
+	}
+
+	fn has_focus(&self) -> bool {
+		WxWidget::has_focus(self)
+	}
+
+	fn set_focus(&self) {
+		WxWidget::set_focus(self);
+	}
+}
+
 /// The suggestion list for one text box.
 #[derive(Clone)]
 pub struct Completer {
 	inner: Rc<RefCell<Inner>>,
-	field: TextCtrl,
+	field: Rc<dyn Field>,
 	list: ListBox,
 	panel: Panel,
 	speak: Speak,
@@ -316,7 +362,7 @@ impl Completer {
 	pub fn new<T: WxEvtHandler>(
 		owner: &T,
 		panel: Panel,
-		field: TextCtrl,
+		field: impl Field + 'static,
 		list: ListBox,
 		triggers: Vec<(Trigger, Vec<Suggestion>)>,
 		search: Option<Search>,
@@ -336,7 +382,7 @@ impl Completer {
 			results_tx,
 			results_rx,
 		};
-		let completer = Self { inner: Rc::new(RefCell::new(inner)), field, list, panel, speak };
+		let completer = Self { inner: Rc::new(RefCell::new(inner)), field: Rc::new(field), list, panel, speak };
 		list.show(false);
 		let clicked = completer.clone();
 		list.on_selection_changed(move |_| {
@@ -368,8 +414,7 @@ impl Completer {
 
 	/// Re-reads the text and opens, narrows or closes the list. Call it on every text change.
 	pub fn refresh(&self) {
-		let text = self.field.get_value();
-		let caret = text_pos::to_char(&text, self.field.get_insertion_point());
+		let (text, caret) = (self.field.text(), self.field.caret());
 		let focused = self.field.has_focus();
 		// Busy means the change came from an edit made here, which is never typing.
 		let Ok(mut s) = self.inner.try_borrow_mut() else { return };
@@ -488,8 +533,7 @@ impl Completer {
 
 	/// Replaces the sigil and query with the highlighted suggestion and a space.
 	fn accept(&self) {
-		let text = self.field.get_value();
-		let caret = text_pos::to_char(&text, self.field.get_insertion_point());
+		let caret = self.field.caret();
 		let Ok(mut s) = self.inner.try_borrow_mut() else { return };
 		let Some(popup) = s.popup.take() else { return };
 		let Some(entry) = popup.matches.get(popup.selected).cloned() else { return };
@@ -501,10 +545,7 @@ impl Completer {
 
 		self.hide_list();
 		let insert = format!("{} ", rules.insert(&entry));
-		let from = text_pos::to_native(&text, popup.at);
-		let to = text_pos::to_native(&text, caret.max(popup.at));
-		self.field.replace(from, to, &insert);
-		self.field.set_insertion_point(from + text_pos::native_len(&insert));
+		self.field.replace(popup.at..caret.max(popup.at), &insert);
 		(self.speak)(&rules.accepted(&entry), Speech::Interrupt);
 	}
 

@@ -212,6 +212,18 @@ impl Control {
 		}
 	}
 
+	/// The end of the selection that moves.
+	pub fn caret(self) -> usize {
+		with_state(self.0, |s| s.seen.selection.1).unwrap_or(0)
+	}
+
+	pub fn replace(self, start: usize, end: usize, with: &str) {
+		if self.is_open() {
+			replace(self.0, start, end, with);
+			send(self.0, EM_SCROLLCARET, 0, 0);
+		}
+	}
+
 	pub fn set_focus(self) {
 		if self.is_open() {
 			let _ = unsafe { SetFocus(Some(self.0)) };
