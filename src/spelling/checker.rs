@@ -1,6 +1,6 @@
 //! Finds mistakes with the spell checker built into Windows.
 
-use std::{cell::RefCell, ops::Range};
+use std::{cell::RefCell, mem::ManuallyDrop, ops::Range};
 
 use windows::{
 	Win32::{
@@ -31,8 +31,9 @@ pub struct Mistake {
 
 thread_local! {
 	static SETTINGS: RefCell<Settings> = RefCell::new(Settings::default());
-	/// The checker and the language setting it was made for.
-	static CHECKER: RefCell<Option<(String, ISpellChecker)>> = const { RefCell::new(None) };
+	/// The checker and the language setting it was made for. Never released: it lives in another
+	/// process, and as this one ends, waiting for that one's answer can take forever.
+	static CHECKER: RefCell<Option<(String, ManuallyDrop<ISpellChecker>)>> = const { RefCell::new(None) };
 }
 
 pub fn configure(settings: Settings) {
@@ -116,10 +117,10 @@ fn checker() -> Option<ISpellChecker> {
 	if let Some((made_for, checker)) = made
 		&& made_for == language
 	{
-		return Some(checker);
+		return Some(ManuallyDrop::into_inner(checker));
 	}
 	let checker = create(&language)?;
-	CHECKER.with(|c| *c.borrow_mut() = Some((language, checker.clone())));
+	CHECKER.with(|c| *c.borrow_mut() = Some((language, ManuallyDrop::new(checker.clone()))));
 	Some(checker)
 }
 
