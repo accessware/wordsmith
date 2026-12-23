@@ -116,17 +116,26 @@ pub fn offset_of(runs: &[Run], position: &TextPosition) -> Option<usize> {
 	Some(run.characters.get(position.character_index).map_or(end, |c| c.start))
 }
 
-/// Builds the tree, noting in `runs` where they are. Only lines from `first_line` to the bottom of
-/// the window get a place, since finding it asks the control about each character.
-pub fn build_tree(
-	hwnd: HWND,
-	label: &str,
-	runs: &mut [Run],
-	first_line: usize,
-	(anchor, focus): (usize, usize),
-) -> TreeUpdate {
-	let mut root = Node::new(Role::MultilineTextInput);
-	root.set_label(label);
+/// What to say about a box, besides its text.
+pub struct About<'a> {
+	pub label: &'a str,
+	pub multiline: bool,
+	pub enabled: bool,
+	/// The first line in view.
+	pub first_line: usize,
+	/// The end of the selection that stays put, and the one that moves.
+	pub selection: (usize, usize),
+}
+
+/// Builds the tree, noting in `runs` where they are. Only lines in view get a place, since finding
+/// it asks the control about each character.
+pub fn build_tree(hwnd: HWND, about: &About<'_>, runs: &mut [Run]) -> TreeUpdate {
+	let mut root = Node::new(if about.multiline { Role::MultilineTextInput } else { Role::TextInput });
+	root.set_label(about.label);
+	if !about.enabled {
+		root.set_disabled();
+	}
+	let (anchor, focus) = about.selection;
 	root.set_children(runs.iter().map(|r| r.id).collect::<Vec<_>>());
 	root.set_text_selection(TextSelection { anchor: locate(runs, anchor), focus: locate(runs, focus) });
 	root.add_action(Action::Focus);
@@ -135,7 +144,7 @@ pub fn build_tree(
 	let mut area = RECT::default();
 	let _ = unsafe { GetClientRect(hwnd, &raw mut area) };
 	root.set_bounds(Rect { x0: 0.0, y0: 0.0, x1: area.right.into(), y1: area.bottom.into() });
-	let metrics = place(hwnd, runs, first_line, area.bottom);
+	let metrics = place(hwnd, runs, about.first_line, area.bottom);
 	let mut nodes = vec![(ROOT, root)];
 	for (i, (run, metrics)) in runs.iter().zip(metrics).enumerate() {
 		let mut node = Node::new(Role::TextRun);

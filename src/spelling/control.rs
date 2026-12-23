@@ -5,7 +5,7 @@
 //! change something the text, caret and mistakes are copied into an `AccessKit` tree.
 
 use std::{
-	cell::RefCell,
+	cell::{Cell, RefCell},
 	collections::HashMap,
 	ffi::c_void,
 	mem,
@@ -29,21 +29,23 @@ use windows::{
 				EM_SCROLLCARET, EM_SETLIMITTEXT, EM_SETSEL,
 			},
 			Input::KeyboardAndMouse::{
-				GetFocus, GetKeyState, SetFocus, VK_DELETE, VK_DOWN, VK_PRIOR, VK_SHIFT, VK_TAB,
+				EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, SetFocus, VK_CONTROL, VK_DELETE, VK_DOWN,
+				VK_MENU, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_TAB,
 			},
 			Shell::{DefSubclassProc, SetWindowSubclass},
 			WindowsAndMessaging::{
-				CS_GLOBALCLASS, CallWindowProcW, CreateCaret, CreateWindowExW, DLGC_WANTTAB, ES_AUTOVSCROLL,
-				ES_MULTILINE, ES_WANTRETURN, GA_ROOT, GUITHREADINFO, GetAncestor, GetCaretPos, GetClassInfoExW,
-				GetClientRect, GetGUIThreadInfo, GetNextDlgTabItem, GetWindowTextLengthW, GetWindowTextW, HWND_MESSAGE,
-				MoveWindow, NONCLIENTMETRICSW, PostMessageW, RegisterClassExW, SPI_GETNONCLIENTMETRICS,
-				SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCaretPos, SetWindowTextW, ShowCaret,
-				SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_CLEAR, WM_COMMAND,
-				WM_CONTEXTMENU, WM_CUT, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_GETDLGCODE, WM_GETOBJECT, WM_HSCROLL,
-				WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
-				WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT,
-				WM_PASTE, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE, WM_UNDO, WM_VSCROLL, WNDCLASSEXW, WNDPROC,
-				WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+				CS_GLOBALCLASS, CallWindowProcW, CreateCaret, CreateWindowExW, DLGC_WANTALLKEYS, DLGC_WANTTAB,
+				ES_AUTOHSCROLL, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GA_ROOT, GUITHREADINFO, GetAncestor,
+				GetCaretPos, GetClassInfoExW, GetClientRect, GetGUIThreadInfo, GetNextDlgTabItem, GetWindowTextLengthW,
+				GetWindowTextW, HWND_MESSAGE, IsDialogMessageW, MSG, MoveWindow, NONCLIENTMETRICSW, PostMessageW,
+				RegisterClassExW, SPI_GETNONCLIENTMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+				SetCaretPos, SetWindowTextW, ShowCaret, SystemParametersInfoW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+				WM_CHAR, WM_CLEAR, WM_COMMAND, WM_CONTEXTMENU, WM_CUT, WM_ENABLE, WM_ENTERMENULOOP, WM_EXITMENULOOP,
+				WM_GETDLGCODE, WM_GETOBJECT, WM_HSCROLL, WM_IME_CHAR, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+				WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+				WM_MOUSEWHEEL, WM_NCDESTROY, WM_PAINT, WM_PASTE, WM_SETFOCUS, WM_SETFONT, WM_SETTEXT, WM_SIZE,
+				WM_SYSCHAR, WM_UNDO, WM_VSCROLL, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_EX_CLIENTEDGE, WS_TABSTOP,
+				WS_VISIBLE, WS_VSCROLL,
 			},
 		},
 	},
@@ -72,19 +74,30 @@ struct Snapshot {
 	lines: Vec<usize>,
 	/// The end of the selection that stays put, and the one that moves.
 	selection: (usize, usize),
-	first_line: usize,
+	/// The first line in view, or in a box with one line, the first character.
+	scrolled: usize,
 	size: (i32, i32),
+	enabled: bool,
 }
 
 type Requests = Arc<Mutex<Vec<ActionRequest>>>;
 
+#[allow(clippy::struct_excessive_bools, reason = "they have nothing to do with each other")]
 struct State {
 	adapter: Adapter,
 	requests: Requests,
 	label: String,
 	/// The font made for the box, to be deleted with it.
 	font: HFONT,
+	multiline: bool,
+	/// What the app does when the text changes.
 	changed: Option<Rc<dyn Fn()>>,
+	/// What it does on Enter, and whether that was all the key was for.
+	enter: Option<Rc<dyn Fn() -> bool>>,
+	/// Set while the text is changed without telling the app.
+	quiet: bool,
+	/// Whether the character that Enter is about to type was used up along with the key.
+	drop_enter: bool,
 	seen: Snapshot,
 	mistakes: Vec<Mistake>,
 	/// Whether the last change was to the text, so the word at the caret may be unfinished.
@@ -94,6 +107,8 @@ struct State {
 }
 
 thread_local! {
+	/// Whether the window is being searched for the control that an Alt key belongs to.
+	static FINDING_KEY: Cell<bool> = const { Cell::new(false) };
 	/// Every open box, by window handle.
 	static STATES: RefCell<HashMap<isize, State>> = RefCell::new(HashMap::new());
 }
@@ -159,14 +174,15 @@ pub struct Control(HWND);
 
 impl Control {
 	/// Creates the box filling `host`, which passes its focus and size on to it.
-	pub fn new(host: *mut c_void, label: &str) -> Self {
+	pub fn new(host: *mut c_void, label: &str, multiline: bool) -> Self {
 		native_proc();
 		let host = HWND(host);
-		let style = WS_CHILD
-			| WS_VISIBLE
-			| WS_TABSTOP
-			| WS_VSCROLL
-			| WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
+		let kind = if multiline {
+			WS_VSCROLL | WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32)
+		} else {
+			WINDOW_STYLE(ES_AUTOHSCROLL as u32)
+		};
+		let style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | kind;
 		unsafe {
 			let module = GetModuleHandleW(None).expect("the program has a module").into();
 			let hwnd =
@@ -183,7 +199,11 @@ impl Control {
 				requests,
 				label: label.to_string(),
 				font,
+				multiline,
 				changed: None,
+				enter: None,
+				quiet: false,
+				drop_enter: false,
 				seen: Snapshot::default(),
 				mistakes: Vec::new(),
 				typing: false,
@@ -239,6 +259,26 @@ impl Control {
 		// Dropped out here, in case what it holds sends messages as it goes.
 		drop(old);
 	}
+
+	pub fn on_enter(self, enter: impl Fn() -> bool + 'static) {
+		let old = with_state(self.0, |s| s.enter.replace(Rc::new(enter)));
+		drop(old);
+	}
+
+	/// Runs `f` without the app being told that the text changed.
+	pub fn quietly(self, f: impl FnOnce()) {
+		let before = with_state(self.0, |s| mem::replace(&mut s.quiet, true));
+		f();
+		with_state(self.0, |s| s.quiet = before.unwrap_or(false));
+	}
+
+	/// Moves the caret, selecting nothing.
+	pub fn set_caret(self, at: usize) {
+		if self.is_open() {
+			send(self.0, EM_SETSEL, at, at as isize);
+			send(self.0, EM_SCROLLCARET, 0, 0);
+		}
+	}
 }
 
 /// Checks every box again, after the settings or the dictionary changed.
@@ -262,6 +302,9 @@ unsafe extern "system" fn host_proc(host: HWND, msg: u32, w: WPARAM, l: LPARAM, 
 				let _ = GetClientRect(host, &raw mut area);
 				let _ = MoveWindow(edit, 0, 0, area.right, area.bottom, true);
 			}
+			WM_ENABLE => {
+				let _ = EnableWindow(edit, w.0 != 0);
+			}
 			_ => {}
 		}
 	}
@@ -274,6 +317,16 @@ fn update_focus(hwnd: HWND, focused: bool) {
 	if let Some(events) = events {
 		events.raise();
 	}
+}
+
+/// Whether the app had a use for Enter, pressed without modifiers.
+fn enter_used(hwnd: HWND) -> bool {
+	let enter = with_state(hwnd, |s| {
+		s.drop_enter = false;
+		s.enter.clone()
+	});
+	let held = [VK_SHIFT, VK_CONTROL, VK_MENU].iter().any(|key| unsafe { GetKeyState(key.0.into()) } < 0);
+	!held && enter.flatten().is_some_and(|enter| enter())
 }
 
 unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -309,7 +362,12 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 			LRESULT(0)
 		}
 		// wxWidgets doesn't know this window, so Tab has to be moved on from here.
-		WM_GETDLGCODE => LRESULT(native().0 | DLGC_WANTTAB as isize),
+		// Enter would press the default button from a box with one line, before getting here.
+		WM_GETDLGCODE => {
+			let enter = with_state(hwnd, |s| s.enter.is_some()).unwrap_or(false);
+			let wanted = if enter { DLGC_WANTTAB | DLGC_WANTALLKEYS } else { DLGC_WANTTAB };
+			LRESULT(native().0 | wanted as isize)
+		}
 		WM_KEYDOWN if w.0 == usize::from(VK_TAB.0) => {
 			unsafe {
 				let back = GetKeyState(VK_SHIFT.0.into()) < 0;
@@ -319,7 +377,25 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 			}
 			LRESULT(0)
 		}
+		// An input method that uses Enter for itself sends another key instead.
+		WM_KEYDOWN if w.0 == usize::from(VK_RETURN.0) && enter_used(hwnd) => {
+			with_state(hwnd, |s| s.drop_enter = true);
+			LRESULT(0)
+		}
+		// Alt and a letter. wxWidgets only looks for it next to this control, where nothing is. A
+		// space opens the window's own menu.
+		WM_SYSCHAR if w.0 != usize::from(b' ') && !FINDING_KEY.replace(true) => {
+			let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+			let message = MSG { hwnd, message: msg, wParam: w, lParam: l, ..Default::default() };
+			// Sends the message back here if nothing in the window has that key.
+			let handled = unsafe { IsDialogMessageW(root, &raw const message) }.as_bool();
+			FINDING_KEY.set(false);
+			if handled { LRESULT(0) } else { native() }
+		}
 		WM_CHAR if w.0 == usize::from(b'\t') => LRESULT(0),
+		WM_CHAR if w.0 == usize::from(b'\r') && with_state(hwnd, |s| mem::take(&mut s.drop_enter)) == Some(true) => {
+			LRESULT(0)
+		}
 		WM_CHAR if w.0 == SELECT_ALL => {
 			send(hwnd, EM_SETSEL, 0, -1);
 			LRESULT(0)
@@ -434,7 +510,7 @@ fn moves_caret(msg: u32, w: WPARAM) -> bool {
 	match msg {
 		WM_KEYDOWN => (VK_PRIOR.0..=VK_DOWN.0).contains(&(w.0 as u16)) || w.0 == usize::from(VK_DELETE.0),
 		WM_MOUSEMOVE => w.0 & MK_LBUTTON.0 as usize != 0,
-		WM_KEYUP | WM_SETFONT | WM_COMMAND | WM_VSCROLL | WM_HSCROLL => false,
+		WM_KEYUP | WM_SETFONT | WM_COMMAND | WM_ENABLE | WM_VSCROLL | WM_HSCROLL => false,
 		_ => true,
 	}
 }
@@ -463,6 +539,7 @@ const fn may_change(msg: u32) -> bool {
 			| WM_IME_ENDCOMPOSITION
 			| WM_IME_CHAR
 			| WM_COMMAND
+			| WM_ENABLE
 			| EM_SETSEL
 			| EM_REPLACESEL
 	)
@@ -532,20 +609,21 @@ fn refresh(hwnd: HWND, again: bool) {
 		lines: read_lines(hwnd, text.len()),
 		text,
 		selection: orient(start, end, old.selection.0),
-		first_line: send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize,
+		scrolled: send(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0).max(0) as usize,
 		size: (area.right, area.bottom),
+		enabled: unsafe { IsWindowEnabled(hwnd) }.as_bool(),
 	};
 	let first = with_state(hwnd, |s| s.tree.is_none()).unwrap_or(false);
 	if new == old && !again && !first {
 		return;
 	}
 	let moved = new.selection != old.selection;
-	let Some((label, mistakes, typing)) = with_state(hwnd, |s| {
+	let Some((label, multiline, mistakes, typing)) = with_state(hwnd, |s| {
 		if let Some(mistakes) = mistakes {
 			s.mistakes = mistakes;
 		}
 		s.typing = text_changed || (s.typing && !moved);
-		(s.label.clone(), s.mistakes.clone(), s.typing)
+		(s.label.clone(), s.multiline, s.mistakes.clone(), s.typing)
 	}) else {
 		return;
 	};
@@ -554,13 +632,20 @@ fn refresh(hwnd: HWND, again: bool) {
 	let unfinished = (typing && anchor == caret).then_some(caret);
 	let shown: Vec<_> = mistakes.into_iter().filter(|m| Some(m.range.end) != unfinished).collect();
 	let mut runs = text::build_runs(&new.text, &new.lines, &shown);
-	let tree = text::build_tree(hwnd, &label, &mut runs, new.first_line, new.selection);
+	let about = text::About {
+		label: &label,
+		multiline,
+		enabled: new.enabled,
+		first_line: if multiline { new.scrolled } else { 0 },
+		selection: new.selection,
+	};
+	let tree = text::build_tree(hwnd, &about, &mut runs);
 	let Some((events, redraw, changed)) = with_state(hwnd, |s| {
 		let lines = |runs: &[Run]| runs.iter().filter(|r| r.fault.is_some()).map(|r| r.area).collect::<Vec<_>>();
 		let redraw = lines(&s.runs) != lines(&runs);
 		(s.seen, s.runs) = (new, runs);
 		s.tree = Some(tree.clone());
-		(s.adapter.update_if_active(|| tree), redraw, s.changed.clone().filter(|_| text_changed))
+		(s.adapter.update_if_active(|| tree), redraw, s.changed.clone().filter(|_| text_changed && !s.quiet))
 	}) else {
 		return;
 	};

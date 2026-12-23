@@ -16,7 +16,7 @@ See the `completion` module docs for an example.
 
 ## Spelling
 
-On Windows, with the `spelling` feature: a multi-line text box that marks misspelled words where screen readers find them, as browsers do.
+On Windows, with the `spelling` feature: a text box, for one line or many, that marks misspelled words where screen readers find them, as browsers do.
 
 - NVDA says "spelling error" as you read over one, with no key to press first. A word isn't marked while you're still typing it.
 - Shift+F10, the Applications key or a right-click on a mistake offers suggestions, adding it to the dictionary or ignoring it, above the usual Undo, Cut, Copy and Paste.

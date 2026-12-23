@@ -403,8 +403,45 @@ fn run() -> Result<bool> {
 			format!("opened {opened}, closed {closed}, {now:?}"),
 		);
 
+		// The box for one line, by way of its label's Alt+O.
+		SetKeyboardState(&[0; 256])?;
+		PostMessageW(Some(edit), WM_SYSCHAR, WPARAM(usize::from(b'o')), LPARAM(1 << 29))?;
+		sleep(Duration::from_millis(200));
+		let line = focused(thread);
+		check("a label's key", line != edit, String::new());
+		if line != edit {
+			let line_pattern: IUIAutomationTextPattern =
+				uia.ElementFromHandle(line)?.GetCurrentPatternAs(UIA_TextPatternId)?;
+			let found = misspelled(&uia, &line_pattern)?;
+			let mut area = RECT::default();
+			GetWindowRect(line, &mut area)?;
+			let height = area.bottom - area.top;
+			let good = found == ["Anohter"] && (15..60).contains(&height);
+			check("box for one line", good, format!("{found:?}, {height} pixels high"));
+			PostMessageW(Some(line), WM_KEYDOWN, WPARAM(VK_RETURN.0.into()), LPARAM(1))?;
+			sleep(Duration::from_millis(200));
+			let now = line_pattern.DocumentRange()?.GetText(-1)?.to_string();
+			check("Enter given to the app", now == "Enter used", format!("{now:?}"));
+			let host = GetParent(line)?;
+			let mut enabled = Vec::new();
+			for yes in [false, true] {
+				SendMessageW(host, WM_ENABLE, Some(WPARAM(yes.into())), None);
+				enabled.push(uia.ElementFromHandle(line)?.CurrentIsEnabled()?.as_bool());
+			}
+			// Disabling took the focus away.
+			SendMessageW(host, WM_SETFOCUS, None, None);
+			check("disabled and enabled", enabled == [false, true], format!("{enabled:?}"));
+			PostMessageW(Some(line), WM_SYSCHAR, WPARAM(usize::from(b'c')), LPARAM(1 << 29))?;
+			sleep(Duration::from_millis(200));
+			check("a label's key into the box", focused(thread) == edit, String::new());
+			// One that nothing has must leave everything as it was.
+			PostMessageW(Some(edit), WM_SYSCHAR, WPARAM(usize::from(b'q')), LPARAM(1 << 29))?;
+			sleep(Duration::from_millis(200));
+			check("a key nothing has", focused(thread) == edit, String::new());
+		}
+
 		let mut visited = Vec::new();
-		for _ in 0..3 {
+		for _ in 0..4 {
 			let from = focused(thread);
 			SetKeyboardState(&[0; 256])?;
 			PostMessageW(Some(from), WM_KEYDOWN, WPARAM(VK_TAB.0.into()), LPARAM(1)).unwrap();
@@ -413,7 +450,7 @@ fn run() -> Result<bool> {
 			let n = GetClassNameW(focused(thread), &mut class) as usize;
 			visited.push(String::from_utf16_lossy(&class[..n]));
 		}
-		check("Tab cycle", visited == ["Button", "Edit", "WordsmithEdit"], format!("{visited:?}"));
+		check("Tab cycle", visited == ["WordsmithEdit", "Button", "Edit", "WordsmithEdit"], format!("{visited:?}"));
 		let now = SendMessageW(edit, WM_GETTEXTLENGTH, None, None).0 as usize;
 		check("Tab typed nothing", now == text()?.encode_utf16().count(), format!("{now}"));
 	}

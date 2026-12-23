@@ -1,4 +1,4 @@
-//! A multi-line text box that checks spelling and tells screen readers about it.
+//! A text box that checks spelling and tells screen readers about it.
 //!
 //! Mistakes are underlined, and marked in the text itself, so a screen reader announces them
 //! wherever it reads, as it does in a browser. Shift+F10, the Applications key or a right-click on
@@ -84,7 +84,7 @@ pub fn is_link_or_tag(token: &str) -> bool {
 		|| token.split_once('@').is_some_and(|(_, domain)| domain.contains('.'))
 }
 
-/// A multi-line text box that checks spelling. Copies refer to the same box, and once it has been
+/// A text box that checks spelling. Copies refer to the same box, and once it has been
 /// destroyed they do nothing.
 #[derive(Clone, Copy)]
 pub struct TextBox {
@@ -93,18 +93,38 @@ pub struct TextBox {
 }
 
 impl TextBox {
-	/// Creates an empty box. Screen readers call it `label`.
+	/// Creates an empty box for any number of lines. Screen readers call it `label`.
 	///
 	/// # Panics
 	///
 	/// If Windows can't create the control.
 	#[must_use]
 	pub fn new(parent: &dyn WxWidget, label: &str) -> Self {
-		let panel = Panel::builder(parent).build();
-		Self { panel, control: control::Control::new(panel.get_handle(), label) }
+		Self::create(parent, label, true)
 	}
 
-	/// What to add to a sizer. The box fills it, and focusing it focuses the box.
+	/// Creates an empty box for one line, as high as an ordinary one. Screen readers call it `label`.
+	///
+	/// # Panics
+	///
+	/// If Windows can't create the control.
+	#[must_use]
+	pub fn single_line(parent: &dyn WxWidget, label: &str) -> Self {
+		let text_box = Self::create(parent, label, false);
+		// Only wxWidgets knows how high that is, so it's asked by way of a real one.
+		let ordinary = TextCtrl::builder(&text_box.panel).build();
+		text_box.panel.set_min_size(Size::new(-1, ordinary.get_best_size().height));
+		ordinary.destroy();
+		text_box
+	}
+
+	fn create(parent: &dyn WxWidget, label: &str, multiline: bool) -> Self {
+		let panel = Panel::builder(parent).build();
+		Self { panel, control: control::Control::new(panel.get_handle(), label, multiline) }
+	}
+
+	/// What to add to a sizer. The box fills it, and showing, enabling or focusing it does the same
+	/// to the box.
 	#[must_use]
 	pub const fn panel(&self) -> Panel {
 		self.panel
@@ -119,6 +139,16 @@ impl TextBox {
 	/// Replaces all the text, and puts the caret at its start.
 	pub fn set_value(&self, value: &str) {
 		self.control.set_text(&to_native_lines(value));
+	}
+
+	/// Like [`Self::set_value`], but without calling what [`Self::on_text_changed`] set.
+	pub fn change_value(&self, value: &str) {
+		self.control.quietly(|| self.set_value(value));
+	}
+
+	/// Moves the caret after the last character.
+	pub fn set_caret_to_end(&self) {
+		self.control.set_caret(self.control.text().len());
 	}
 
 	/// Where the caret is, as a char index into [`Self::value`].
@@ -149,6 +179,14 @@ impl TextBox {
 	/// Calls `changed` whenever the text changes, whoever changed it. Replaces any earlier one.
 	pub fn on_text_changed(&self, changed: impl Fn() + 'static) {
 		self.control.on_text_changed(changed);
+	}
+
+	/// Calls `enter` when Enter is pressed here without modifiers. If it returns true, the key does
+	/// nothing else. Replaces any earlier one.
+	///
+	/// Once this is set, Enter no longer presses the default button from a box for one line.
+	pub fn on_enter(&self, enter: impl Fn() -> bool + 'static) {
+		self.control.on_enter(enter);
 	}
 }
 

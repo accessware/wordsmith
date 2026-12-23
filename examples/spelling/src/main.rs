@@ -38,7 +38,7 @@ fn main() {
 		let plain_label = StaticText::builder(&panel).with_label("Ordinary text box:").build();
 		let plain = TextCtrl::builder(&panel).with_style(TextCtrlStyle::MultiLine).build();
 		plain.set_value(SAMPLE);
-		let label = StaticText::builder(&panel).with_label("Text box that checks spelling:").build();
+		let label = StaticText::builder(&panel).with_label("Text box that &checks spelling:").build();
 		let checked = TextBox::new(&panel, "Text box that checks spelling");
 		checked.set_value(SAMPLE);
 		// Only for sighted users: focus stays in the text, and the highlighted suggestion is spoken.
@@ -46,12 +46,17 @@ fn main() {
 		let speaker = StaticText::builder(&panel).with_label("").with_size(Size::new(0, 0)).build();
 		speaker.show(false);
 		live_region::set_live_region(&speaker);
+		let line_label = StaticText::builder(&panel).with_label("&One line:").build();
+		let line = TextBox::single_line(&panel, "One line");
+		line.set_value("Anohter mistake");
 		let close = Button::builder(&panel).with_label("Close").build();
 		sizer.add(&plain_label, 0, SizerFlag::All, 8);
 		sizer.add(&plain, 1, SizerFlag::Expand | SizerFlag::All, 8);
 		sizer.add(&label, 0, SizerFlag::All, 8);
 		sizer.add(&checked.panel(), 1, SizerFlag::Expand | SizerFlag::All, 8);
 		sizer.add(&suggestions, 0, SizerFlag::Expand | SizerFlag::All, 8);
+		sizer.add(&line_label, 0, SizerFlag::All, 8);
+		sizer.add(&line.panel(), 0, SizerFlag::Expand | SizerFlag::All, 8);
 		sizer.add(&close, 0, SizerFlag::All, 8);
 		panel.set_sizer(sizer, true);
 		let people = [("jane@example.social", "Jane Doe"), ("jamal@example.social", "Jamal"), ("quinn", "Quinn")];
@@ -69,6 +74,11 @@ fn main() {
 			let _ = &timer;
 			let key = KeyboardEvent::new(event);
 			key.event.skip(!completer.handle_key(&key));
+		});
+		line.on_enter(move || {
+			line.change_value("Enter used");
+			line.set_caret_to_end();
+			true
 		});
 		close.on_click(move |_| {
 			frame.close(true);
